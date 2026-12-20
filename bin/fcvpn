@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fcvpn: one CLI for the headless FortiClient VPN gateway, whatever runs it
-# (a Docker container, the Lima VM or a VM over SSH). Profiles live in
+# (a Docker container, an Apple container, the Lima VM or a VM over SSH). Profiles live in
 # ~/.config/fcvpn/config. See README.md.
 # Stays compatible with macOS's bash 3.2: no associative arrays or mapfile.
 set -euo pipefail
@@ -33,6 +33,7 @@ Usage: fcvpn <command> [profile]
   proxy      [profile]  print the SOCKS5 address (host:port)
   up         [profile]  start the gateway: build and run the container, or create the VM
   down       [profile]  remove the container and its image, or delete the VM
+  kernel     [profile]  gateway = container: rebuild the cached kernel with PF_KEY
   import     [profile]  import ~/.config/fcvpn/profiles/*.xml into the gateway
   setup      [profile]  gateway = ssh: install the gateway on that VM (safe to re-run)
   shell      [profile]  root shell on the gateway
@@ -87,6 +88,9 @@ pick() {
     case $GATEWAY in
         docker) GW=("$DOCKER" exec -i "$CONTAINER")
                 SOCKS=$(cfg "$P" socks || echo 127.0.0.1:1080) ;;
+        container)
+                GW=(container exec -i "$CONTAINER")
+                SOCKS=$(cfg "$P" socks || echo 127.0.0.1:1080) ;;
         lima)   GW=(limactl shell --workdir / "$VM" sudo)
                 SOCKS=$(cfg "$P" socks || echo 127.0.0.1:1080) ;;
         ssh)    [ -n "$HOST" ] || die "[$P] has gateway = ssh but no 'host = user@address'"
@@ -98,12 +102,12 @@ pick() {
                 done
                 GW+=("$HOST")
                 SOCKS=$(cfg "$P" socks || echo "${HOST#*@}:1080") ;;
-        *)      die "[$P] gateway = $GATEWAY: use docker, lima or ssh" ;;
+        *)      die "[$P] gateway = $GATEWAY: use docker, container, lima or ssh" ;;
     esac
 }
 
 # gw <cmd...>: run on the gateway as root. ssh joins its arguments into one
-# remote shell command, so they're quoted for it; docker and limactl pass argv.
+# remote shell command, so they're quoted for it; the others pass argv.
 gw() {
     if [ "$GATEWAY" = ssh ]; then "${GW[@]}" "$(printf '%q ' "$@")"; else "${GW[@]}" "$@"; fi
 }
@@ -124,6 +128,8 @@ compose() {
 running() {
     case $GATEWAY in
         docker) [ "$("$DOCKER" inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] ;;
+        container)
+                container inspect "$CONTAINER" 2>/dev/null | grep -q '"state" *: *"running"' ;;
         lima)   limactl list -f '{{.Status}}' "$VM" 2>/dev/null | grep -qx Running ;;
         ssh)    return 0 ;;
     esac
@@ -140,6 +146,10 @@ cmd_up() {
                 sleep 1
             done
             "$DOCKER" logs "$CONTAINER" 2>&1 | tail -n 20 ;;
+        container)
+            FCVPN_PROFILES=$XML_DIR FCVPN_SOCKS=$SOCKS \
+                FCVPN_SUBNET=$(cfg "$P" subnet || true) FCVPN_MEMORY=$(cfg "$P" memory || true) \
+                "$ROOT/apple-container/up.sh" ;;
         lima)
             "$ROOT/lima/up.sh"
             cmd_import ;;
@@ -154,6 +164,12 @@ cmd_up() {
 cmd_down() {
     case $GATEWAY in
         docker) compose down --rmi local -v ;;
+        container)
+            # The cached kernel stays: it takes minutes to build (fcvpn kernel).
+            container delete --force "$CONTAINER" >/dev/null 2>&1 || true
+            container image delete "$CONTAINER" >/dev/null 2>&1 || true
+            container network delete "$CONTAINER" >/dev/null 2>&1 || true
+            echo "removed the $CONTAINER container and image" ;;
         lima)   limactl delete -f "$VM" ;;
         ssh)    gw fct-disconnect "$CONN" || true
                 echo "disconnected; $HOST itself stays as it is" ;;
@@ -171,7 +187,7 @@ cmd_import() {
 }
 
 cmd_setup() {
-    [ "$GATEWAY" = ssh ] || die "setup is for gateway = ssh (docker: fcvpn up; lima: fcvpn up)"
+    [ "$GATEWAY" = ssh ] || die "setup is for gateway = ssh (docker, container, lima: fcvpn up)"
     gw true || die "can't reach $HOST over ssh"
     local arch deb="" stage
     arch=$(gw dpkg --print-architecture) || die "$HOST isn't Debian/Ubuntu (no dpkg)"
@@ -189,6 +205,12 @@ cmd_setup() {
     rm -rf "$stage"
     say "installing (install-gateway.sh)"
     gw bash /opt/fct-headless/scripts/install-gateway.sh /opt/fct-headless
+}
+
+cmd_kernel() {
+    [ "$GATEWAY" = container ] || die "kernel is for gateway = container"
+    "$ROOT/apple-container/kernel.sh" --rebuild >/dev/null
+    say "kernel ready; 'fcvpn down $P && fcvpn up $P' boots the gateway on it"
 }
 
 cmd_connect() {
@@ -212,6 +234,7 @@ cmd_status() {
 cmd_shell() {
     case $GATEWAY in
         docker) "$DOCKER" exec -it "$CONTAINER" bash ;;
+        container) container exec -it "$CONTAINER" bash ;;
         lima)   limactl shell --workdir / "$VM" sudo -i ;;
         ssh)    "${GW[@]:0:${#GW[@]}-1}" -t "$HOST" ;;
     esac
@@ -222,7 +245,7 @@ cmd_list() {
     local def p
     def=$(cfg "" default || true)
     while IFS= read -r p; do
-        printf '%s %-16s %-6s %s\n' "$([ "$p" = "$def" ] && echo '*' || echo ' ')" "$p" \
+        printf '%s %-16s %-9s %s\n' "$([ "$p" = "$def" ] && echo '*' || echo ' ')" "$p" \
             "$(cfg "$p" gateway || echo docker)" "$(cfg "$p" connection || echo '(no connection)')"
     done < <(profiles)
 }
@@ -238,7 +261,7 @@ cmd_init() {
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
-    connect|disconnect|status|proxy|up|down|import|setup|shell)
+    connect|disconnect|status|proxy|up|down|kernel|import|setup|shell)
         [ $# -le 1 ] || die "usage: fcvpn $cmd [profile]"
         pick "${1:-}"
         case $cmd in

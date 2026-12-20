@@ -1,7 +1,7 @@
 # forticlient-vpn-headless
 
 Run the vendor FortiClient VPN (IPsec IKEv2 + SAML) headless in a Docker
-container or a small VM. Do the SAML login in the host's browser, and use the
+container, an Apple container (macOS) or a small VM. Do the SAML login in the host's browser, and use the
 tunnel from the host through a SOCKS5 proxy. DNS and `/etc/hosts` changes stay
 inside the gateway.
 
@@ -29,7 +29,7 @@ default = work
 
 [work]
 connection = My Corp VPN    # the name inside the XML
-gateway = docker            # docker, lima or ssh
+gateway = docker            # docker, container, lima or ssh
 
 [work-vm]
 connection = My Corp VPN
@@ -62,6 +62,7 @@ fcvpn list              # profiles; * marks the default
 | `status [profile]` | tunnel state, profile, SOCKS5 address; exit 0 when connected |
 | `proxy [profile]` | just the SOCKS5 `host:port` |
 | `up` / `down [profile]` | start or remove the gateway (container or VM) |
+| `kernel [profile]` | `gateway = container`: rebuild the cached kernel with PF_KEY |
 | `import [profile]` | import `~/.config/fcvpn/profiles/*.xml` into a running gateway |
 | `setup [profile]` | `gateway = ssh`: install the gateway on that VM |
 | `shell [profile]` | root shell on the gateway |
@@ -106,6 +107,49 @@ The container needs `NET_ADMIN`, `SYS_PTRACE` and `SYS_ADMIN`, plus
 `seccomp=unconfined` (FortiClient uses the kernel keyring). It also needs a
 network subnet that the VPN does not push (`FCT_SUBNET`, default
 `198.18.0.0/24`). [docs/FINDINGS.md](docs/FINDINGS.md) explains why.
+
+### Apple container (`gateway = container`, macOS)
+
+Apple's [`container`](https://github.com/apple/container) runs each
+container in its own lightweight VM (macOS 26+, Apple Silicon). The gateway
+gets a VM's isolation with the Docker image and a start of about a second,
+and no Docker daemon. It is the lightest option on a Mac: about 180 MiB in use
+in a 512 MiB VM.
+
+```bash
+brew install container
+fcvpn up            # first time: builds the kernel (a few minutes) and the image
+fcvpn connect
+```
+
+`fcvpn up` starts `container`'s services if needed, builds the image from
+`docker/Dockerfile` (same deb handling as Docker), and runs `fct-headless`
+with SOCKS5 on `127.0.0.1:1080`, or on `socks` from the profile. It needs only
+`NET_ADMIN`, `SYS_PTRACE` and `SYS_ADMIN`: `container` applies no seccomp
+filter, so the keyring works as is.
+
+**The kernel.** FortiClient's `iked` opens a PF_KEY socket
+(`CONFIG_NET_KEY`), and `container`'s default kernel (Kata's) doesn't have
+it: the connect fails with `failed to open PF_KEY socket`. So the first
+`fcvpn up` runs `apple-container/kernel.sh`. It boots a throwaway Debian
+container on the default kernel, takes that kernel's own config from
+`/proc/config.gz`, and builds the same upstream version from kernel.org
+(checked against kernel.org's SHA-256 list) with PF_KEY added and debug info
+left out. That takes a few minutes, once. The kernel is cached in
+`~/.local/share/fcvpn/kernels/` (`$FCVPN_DATA_DIR`) and given to this
+container only (`container run --kernel`); `container`'s default kernel is
+not changed. If a future default kernel has PF_KEY, the check finds it and no
+kernel is built.
+
+Every later `up` reuses the cached kernel; `fcvpn down` keeps it. Rebuild it
+with `fcvpn kernel` (say, after `container` moves to a newer default kernel),
+then `fcvpn down && fcvpn up`. To drop it, delete
+`~/.local/share/fcvpn/kernels/`.
+
+Profile keys: `memory` (default `512M`), and `subnet`. The default network is
+`192.168.64.0/24`; if the VPN pushes that range, set `subnet` to a private
+range it doesn't push (vmnet only accepts 10/8, 172.16/12 and 192.168/16).
+`fcvpn down` removes the container, its image and that network.
 
 ### Lima VM (`gateway = lima`, macOS)
 
@@ -172,7 +216,7 @@ is listening. So the redirect has to be carried over to the gateway:
 2. `connect.sh` opens the URL in your browser. It also starts
    `saml-forward.py`, which listens on the same port on your machine.
 3. When the redirect arrives, `saml-forward.py` runs `socat` on the gateway
-   (through `docker exec`, `limactl shell` or `ssh`) and connects to `iked`'s
+   (through `docker exec`, `container exec`, `limactl shell` or `ssh`) and connects to `iked`'s
    port there. It passes the HTTP request through and sends `iked`'s reply
    back to the browser.
 4. `iked` gets the token and brings up the tunnel. `connect.sh` checks
@@ -180,8 +224,8 @@ is listening. So the redirect has to be carried over to the gateway:
 
 No port needs to be published on the gateway for this. The request goes
 through the same command channel used to run the other commands there
-(`GW_EXEC`). This is why the same `connect.sh` works for all three
-gateways. A fixed
+(`GW_EXEC`). This is why the same `connect.sh` works for every
+gateway. A fixed
 `docker -p` or Lima port forward could not do it, because the port changes
 every time.
 

@@ -144,6 +144,35 @@ Harmless noise: "Failed to add route … 172.20.0.0" (that route already exists
 for the Docker network), and confighandler's "Failed to send message to
 fortitray".
 
+## Apple container gateway, 2026-12-19
+
+Apple `container` 1.8.0 (Homebrew) on macOS 27.2, Apple Silicon. Default
+kernel: Kata 6.18.56.
+
+- [x] `docker/Dockerfile` builds unchanged with `container build` (23 s).
+- [x] No seccomp filter in the container (`Seccomp: 0`), so no
+      `seccomp=unconfined` equivalent is needed. `--cap-add` works.
+- [x] The default kernel has netlink XFRM (`CONFIG_XFRM_USER`), IPv4 ESP,
+      ESP-in-UDP and policy routing: `ip xfrm state add …` and `ip rule` work.
+- [ ] …but not PF_KEY (`CONFIG_NET_KEY`). `iked` logs `pfkey_socket: failed
+      to open PF_KEY socket: Address family not supported by protocol`, quits,
+      and no SAML URL ever appears. Apple's other kernel config
+      (`apple/containerization`, 6.1) has PF_KEY but not IPv4 ESP, so it
+      doesn't work either.
+- [x] Fix: the same 6.18.56 from kernel.org with the running kernel's
+      `/proc/config.gz` plus `CONFIG_NET_KEY=y` (debug info off; a build with
+      it filled an 8 GB tmpfs). About 5 minutes in a 16-CPU build container,
+      22 MB image. Given per container with `container run --kernel`.
+- [x] SAML login in the Mac's browser, `STATE=connected`, 2 SAs, 125 routes,
+      VPN DNS inside the container. From the Mac, SOCKS5 on `127.0.0.1:1080`
+      reaches the VPN's DNS server. The Mac's routes and DNS are unchanged.
+- Footprint: about 180 MiB used in the 512 MiB VM; on the host the VM process
+  is about 430 MB, plus about 17 MB for `container`'s services.
+  `container build` leaves a 2 GB builder VM running, so `up.sh` stops it.
+- Networks: the default is `192.168.64.0/24`. `container network create
+  --subnet` only takes 10/8, 172.16/12 or 192.168/16 (vmnet), so the
+  `198.18.0.0/24` used for Docker can't be reused here.
+
 ## External VM gateway (Debian 13, amd64), 2026-10-24
 
 - [x] `install-gateway.sh` on Debian trixie. All runtime packages exist under

@@ -16,10 +16,20 @@ default = work
 [work]
 # The connection name inside the imported XML (`fcvpn import` lists them).
 connection = My Corp VPN
-# docker (default), lima (a local VM on macOS) or ssh (any Debian/Ubuntu VM)
+# docker (default), container (Apple's container on macOS 26+), lima (a
+# local VM on macOS) or ssh (any Debian/Ubuntu VM)
 gateway = docker
 # Where the SOCKS5 proxy is published (docker) or reached (lima, ssh).
 # socks = 127.0.0.1:1080
+
+# The same VPN in Apple's container: its own small VM, no Docker needed.
+[work-mac]
+connection = My Corp VPN
+gateway = container
+# Only if the VPN pushes 192.168.64.0/24 (the default network): a private
+# subnet that it doesn't push.
+# subnet = 192.168.250.0/24
+# memory = 512M
 
 # The same VPN through a VM on your LAN, set up once with `fcvpn setup work-vm`.
 [work-vm]

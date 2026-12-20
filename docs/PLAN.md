@@ -3,8 +3,8 @@
 ## Goal
 
 Run the vendor FortiClient VPN 7.4.3 (IPsec IKEv2 + SAML via external browser)
-on a headless Linux box: a Docker container, a local Lima VM, or an external
-VM reached over SSH. The VPN changes routes, DNS (`/etc/resolv.conf`) and
+on a headless Linux box: a Docker container, an Apple container (its own
+small VM), a local Lima VM, or an external VM reached over SSH. The VPN changes routes, DNS (`/etc/resolv.conf`) and
 `/etc/hosts` inside that box only. A SOCKS5 proxy (`microsocks`) on the same box
 lets the host send selected traffic through the tunnel.
 
@@ -90,6 +90,7 @@ bin/fcvpn               the CLI: profiles from ~/.config/fcvpn/config
 config.example          its sample config
 docker/                 Dockerfile, compose file
 scripts/                install + helpers shared by Docker and VM
+apple-container/        up.sh and the PF_KEY kernel build for Apple's container
 lima/                   Lima VM template
 vendor/                 (git-ignored) the .deb files; the Docker build
                         downloads them from Fortinet when absent
@@ -99,5 +100,5 @@ docs/PLAN.md            this file
 docs/FINDINGS.md        what each attempt showed
 ```
 
-Everything is ephemeral: `fcvpn up` and `fcvpn down`, for the container
-and the Lima VM alike.
+Everything is ephemeral: `fcvpn up` and `fcvpn down`, for the containers
+and the Lima VM alike (the Apple container's kernel stays cached).
